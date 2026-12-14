@@ -35,7 +35,7 @@ The repository contains multiple solution files:
 
 ### Prerequisites
 
-- .NET 9.0 SDK
+- .NET 11 SDK
 - Windows (GUI is WPF-based and Windows-only)
 
 ### Build Commands
@@ -87,7 +87,7 @@ dotnet run --project Synthesis.Bethesda.CLI/Synthesis.Bethesda.CLI.csproj -- <co
 
 - This solution uses **Central Package Management** (Directory.Packages.props)
 - All package versions are defined centrally in Directory.Packages.props
-- Target framework: .NET 9.0 (defined in Directory.Build.props)
+- Target frameworks: `DotNetCurrent`/`DotNetPrevious` in Directory.Build.props (apps target current, libraries target both)
 - Platform: x64 only
 
 ### Key Architectural Patterns

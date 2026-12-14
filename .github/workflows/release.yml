@@ -1,0 +1,156 @@
+name: Release
+
+# Manual release: Actions tab -> Release -> Run workflow, pick the branch in
+# "Use workflow from" and enter a version.
+# Nothing is created on GitHub or nuget.org until the build and tests pass,
+# so a failed run can simply be re-run with the same version.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release (e.g. 0.37.0)
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate version and tag
+        id: check
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$VERSION' is not a valid version (expected e.g. 0.37.0)"
+            exit 1
+          fi
+          sha=$(git rev-parse HEAD)
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $VERSION already exists"
+            exit 1
+          fi
+          # A tag left over from an earlier partial run is fine if it points at the same commit
+          if tag_sha=$(git rev-parse -q --verify "refs/tags/$VERSION^{commit}"); then
+            if [[ "$tag_sha" != "$sha" ]]; then
+              echo "::error::Tag $VERSION already exists on a different commit ($tag_sha)"
+              exit 1
+            fi
+          fi
+          echo "Releasing $VERSION from $GITHUB_REF_NAME at $sha"
+          echo "sha=$sha" >> $GITHUB_OUTPUT
+
+  test:
+    needs: validate
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ needs.validate.outputs.sha }}
+        fetch-depth: 0
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: |
+          10.0.*
+          11.0.*
+    - name: Install dependencies
+      run: |
+        dotnet clean Synthesis.Bethesda.sln -c Release && dotnet nuget locals all --clear
+        dotnet restore Synthesis.Bethesda.sln
+    # GitVersion derives a prerelease version on non-main branches even when HEAD is tagged,
+    # so it's disabled here and the requested version is passed in directly.
+    # Inputs are safe to inline since validate already checked the version format.
+    - name: Build
+      run: dotnet build Synthesis.Bethesda.sln -c Release --no-restore /p:GeneratePackageOnBuild=false -p:DisableGitVersionTask=true -p:Version=${{ inputs.version }}
+    # Packed before testing, since the integration tests restore these packages from the local source
+    - name: Pack
+      run: dotnet pack Synthesis.Bethesda.sln -c Release --no-build --no-restore -o out --include-symbols -p:SymbolPackageFormat=snupkg -p:DisableGitVersionTask=true -p:Version=${{ inputs.version }}
+    - name: Verify package version
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        ls out
+        if [[ ! -f "out/Mutagen.Bethesda.Synthesis.$VERSION.nupkg" ]]; then
+          echo "::error::Expected out/Mutagen.Bethesda.Synthesis.$VERSION.nupkg; packages were built with a different version"
+          exit 1
+        fi
+    - name: Add local NuGet source
+      run: dotnet nuget add source ${{ github.workspace }}/out --name local
+    - name: Test
+      run: dotnet test Synthesis.Bethesda.sln -c Release --no-build -- xUnit.maxParallelThreads=1
+      env:
+        SYNTHESIS_TEST_TIMEOUT_SECONDS: 600
+    - name: Publish GUI
+      run: dotnet publish "Synthesis.Bethesda.GUI/Synthesis.Bethesda.GUI.csproj" -c Release -p:PublishSingleFile=true -o gui-publish -p:DisableGitVersionTask=true -p:Version=${{ inputs.version }}
+    - name: Archive GUI
+      run: Compress-Archive gui-publish/* Synthesis.zip
+    - uses: actions/upload-artifact@v4
+      with:
+        name: packages
+        path: |
+          out/*.nupkg
+          out/*.snupkg
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v4
+      with:
+        name: gui
+        path: Synthesis.zip
+        if-no-files-found: error
+
+  publish:
+    needs: [validate, test]
+    runs-on: ubuntu-latest
+    environment: nuget-release
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      VERSION: ${{ inputs.version }}
+      SHA: ${{ needs.validate.outputs.sha }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: packages
+        path: out
+    - uses: actions/download-artifact@v4
+      with:
+        name: gui
+        path: gui
+    - name: NuGet login
+      uses: NuGet/login@v1
+      id: login
+      with:
+        user: ${{ secrets.NUGET_USER }}
+    - name: Publish to Nuget.org
+      run: |
+        for pkg in out/*.nupkg; do
+          echo "Pushing $pkg"
+          dotnet nuget push "$pkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        done
+    - name: Create draft GitHub release
+      run: |
+        gh release create "$VERSION" gui/Synthesis.zip out/*.nupkg \
+          --repo "$GITHUB_REPOSITORY" \
+          --target "$SHA" \
+          --title "$VERSION" \
+          --draft \
+          --generate-notes
+        echo "Draft release created. Add notes and publish it at:"
+        echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"

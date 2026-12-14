@@ -1,37 +1,46 @@
-name: Release
+name: Build
 
 on:
   push:
     branches:
+      - dev
       - main
       - prerelease
-      - dev
     paths-ignore:
       - 'docs/**'
       - '*.md'
       - 'mkdocs.yml'
+      - '.github/workflows/DeployMkDocs.yml'
   pull_request:
-    branches: [ release ]
+    branches:
+      - dev
+      - main
+      - prerelease
     paths-ignore:
       - 'docs/**'
       - '*.md'
       - 'mkdocs.yml'
+      - '.github/workflows/DeployMkDocs.yml'
 
 jobs:
-  build:
-
+  build-test:
     runs-on: windows-latest
 
     steps:
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
-    - name: Setup .NET 10
+    - name: Setup .NET
       uses: actions/setup-dotnet@v4
       with:
-        dotnet-version: 10.0.*
+        dotnet-version: |
+          10.0.*
+          11.0.*
     - name: Install dependencies
-      run: dotnet restore Synthesis.Bethesda.sln
+      run: |
+        dotnet clean Synthesis.Bethesda.sln -c Release && dotnet nuget locals all --clear
+        dotnet restore Synthesis.Bethesda.sln
+    # Packages are generated on build into nupkg/, which the integration tests restore from
     - name: Build
       run: dotnet build Synthesis.Bethesda.sln -c Release --no-restore
     - name: Add local NuGet source

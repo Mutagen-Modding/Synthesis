@@ -323,7 +323,7 @@ public class PatcherStateFactory : IPatcherStateFactory
                                 rel,
                                 new IniPathLookup(
                                     gameDirectoryLookup,
-                                    new ProtonPrefixProvider()))),
+                                    new GameLocatorLookupCache()))),
                         new ArchiveNameFromModKeyProvider(rel))),
                 rel));
 
