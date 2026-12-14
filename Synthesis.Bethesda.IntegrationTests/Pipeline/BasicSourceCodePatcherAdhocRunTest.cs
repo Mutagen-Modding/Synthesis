@@ -3,6 +3,7 @@ using Mutagen.Bethesda.Plugins;
 using Mutagen.Bethesda.Skyrim;
 using Mutagen.Bethesda.Synthesis.CLI;
 using Shouldly;
+using Synthesis.Bethesda;
 using Synthesis.Bethesda.IntegrationTests.Infrastructure;
 using Xunit;
 using Xunit.Abstractions;
@@ -49,7 +50,7 @@ public class BasicSourceCodePatcherAdhocRunTest : IntegrationTest
 
         // Act - Run the patcher
         var runResult = await RunPatcher(
-            Path.Combine(projectFolder, "bin", "Debug", "net9.0", "TestPatcher.dll"),
+            Path.Combine(projectFolder, "bin", "Debug", TargetNetVersion.Target, "TestPatcher.dll"),
             new RunSynthesisMutagenPatcher
             {
                 DataFolderPath = DataFolder,

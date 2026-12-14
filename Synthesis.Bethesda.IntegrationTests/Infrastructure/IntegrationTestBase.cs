@@ -15,6 +15,7 @@ using Noggog.Reactive;
 using Noggog.StructuredStrings;
 using ReactiveUI;
 using Shouldly;
+using Synthesis.Bethesda;
 using Synthesis.Bethesda.Execution.DotNet.Builder;
 using Synthesis.Bethesda.Execution.Settings;
 using Synthesis.Bethesda.Execution.Settings.V2;
@@ -560,7 +561,7 @@ public abstract class IntegrationTest : IDisposable
             <Project Sdk="Microsoft.NET.Sdk">
                 <PropertyGroup>
                     <OutputType>Exe</OutputType>
-                    <TargetFramework>net9.0</TargetFramework>
+                    <TargetFramework>{{TargetNetVersion.Target}}</TargetFramework>
                     <ImplicitUsings>enable</ImplicitUsings>
                     <Nullable>enable</Nullable>
                 </PropertyGroup>
