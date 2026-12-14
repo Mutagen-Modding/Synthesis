@@ -17,6 +17,7 @@ public class SwapToProperNetVersion : ISwapToProperNetVersion
     private readonly SemanticVersion Net8Version = new(0, 45, 0);
     // private readonly Version Net9Version = new Version(0, 49);
     private readonly SemanticVersion Net10Version = new(0, 54, 0);
+    private readonly SemanticVersion Net11Version = new(0, 55, 0);
     private readonly CultureInfo Culture = new("en");
 
     // Mutagen version X or greater -> .NET Y.  Add an entry per new .NET version.
@@ -30,6 +31,7 @@ public class SwapToProperNetVersion : ISwapToProperNetVersion
             { Net8Version, 8 },
             // { Net9Version, 9 }
             { Net10Version, 10 },
+            { Net11Version, 11 },
         };
     }
 
