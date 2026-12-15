@@ -1,29 +1,43 @@
 name: Release
 
-# Manual release: Actions tab -> Release -> Run workflow, pick the branch in
-# "Use workflow from" and enter a version.
-# Nothing is created on GitHub or nuget.org until the build and tests pass,
-# so a failed run can simply be re-run with the same version.
+# One workflow for both nightly and versioned releases, so nuget.org only needs
+# a single Trusted Publishing policy (it is keyed on this workflow's file name).
+#
+# Nightly: runs on the schedule, or Actions tab -> Release -> Run workflow with the
+#   version left blank. Skipped if the nightly branch already points at HEAD.
+#   Version comes from GitVersion.
+# Versioned release: Actions tab -> Release -> Run workflow, pick the branch in
+#   "Use workflow from" and enter a version.
+#   Nothing is created on GitHub or nuget.org until the build and tests pass,
+#   so a failed run can simply be re-run with the same version.
+
+run-name: ${{ inputs.version && format('Release {0}', inputs.version) || 'Nightly' }}
 
 on:
+  schedule:
+    - cron: '40 10 * * *'
   workflow_dispatch:
     inputs:
       version:
-        description: Version to release (e.g. 0.37.0)
-        required: true
+        description: Version to release (e.g. 0.37.0). Leave blank for a nightly.
+        required: false
+        default: ''
 
 concurrency:
-  group: release
+  group: ${{ inputs.version && 'release' || 'nightly' }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  validate:
+  prepare:
+    if: github.repository == 'Mutagen-Modding/Synthesis'
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.check.outputs.sha }}
+      release: ${{ steps.check.outputs.release }}
+      run: ${{ steps.check.outputs.run }}
     env:
       VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -32,14 +46,33 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate version and tag
+      - name: Decide what to publish
         id: check
         run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> $GITHUB_OUTPUT
+
+          if [[ -z "$VERSION" ]]; then
+            echo "release=false" >> $GITHUB_OUTPUT
+            git fetch origin nightly:nightly
+            nightly_sha=$(git rev-parse --verify nightly)
+            echo "head_sha=$sha"
+            echo "nightly_sha=$nightly_sha"
+            if [[ "$sha" == "$nightly_sha" ]]; then
+              echo "Nightly is already at HEAD; nothing to publish"
+              echo "run=false" >> $GITHUB_OUTPUT
+            else
+              echo "run=true" >> $GITHUB_OUTPUT
+            fi
+            exit 0
+          fi
+
+          echo "release=true" >> $GITHUB_OUTPUT
+          echo "run=true" >> $GITHUB_OUTPUT
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::'$VERSION' is not a valid version (expected e.g. 0.37.0)"
             exit 1
           fi
-          sha=$(git rev-parse HEAD)
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::Release $VERSION already exists"
             exit 1
@@ -52,15 +85,17 @@ jobs:
             fi
           fi
           echo "Releasing $VERSION from $GITHUB_REF_NAME at $sha"
-          echo "sha=$sha" >> $GITHUB_OUTPUT
 
   test:
-    needs: validate
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
     runs-on: windows-latest
+    env:
+      VERSION_PROPS: ${{ inputs.version && format('-p:DisableGitVersionTask=true -p:Version={0}', inputs.version) || '' }}
     steps:
     - uses: actions/checkout@v4
       with:
-        ref: ${{ needs.validate.outputs.sha }}
+        ref: ${{ needs.prepare.outputs.sha }}
         fetch-depth: 0
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
@@ -72,15 +107,17 @@ jobs:
       run: |
         dotnet clean Synthesis.Bethesda.sln -c Release && dotnet nuget locals all --clear
         dotnet restore Synthesis.Bethesda.sln
-    # GitVersion derives a prerelease version on non-main branches even when HEAD is tagged,
-    # so it's disabled here and the requested version is passed in directly.
-    # Inputs are safe to inline since validate already checked the version format.
+    # Nightlies take their version from GitVersion. For versioned releases GitVersion is
+    # disabled, since it derives a prerelease version on non-main branches even when HEAD
+    # is tagged, and the requested version is passed in directly (VERSION_PROPS).
+    # Inputs are safe to inline since prepare already checked the version format.
     - name: Build
-      run: dotnet build Synthesis.Bethesda.sln -c Release --no-restore /p:GeneratePackageOnBuild=false -p:DisableGitVersionTask=true -p:Version=${{ inputs.version }}
+      run: dotnet build Synthesis.Bethesda.sln -c Release --no-restore /p:GeneratePackageOnBuild=false ${{ env.VERSION_PROPS }}
     # Packed before testing, since the integration tests restore these packages from the local source
     - name: Pack
-      run: dotnet pack Synthesis.Bethesda.sln -c Release --no-build --no-restore -o out --include-symbols -p:SymbolPackageFormat=snupkg -p:DisableGitVersionTask=true -p:Version=${{ inputs.version }}
+      run: dotnet pack Synthesis.Bethesda.sln -c Release --no-build --no-restore -o out --include-symbols -p:SymbolPackageFormat=snupkg ${{ env.VERSION_PROPS }}
     - name: Verify package version
+      if: needs.prepare.outputs.release == 'true'
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
@@ -97,8 +134,10 @@ jobs:
       env:
         SYNTHESIS_TEST_TIMEOUT_SECONDS: 600
     - name: Publish GUI
-      run: dotnet publish "Synthesis.Bethesda.GUI/Synthesis.Bethesda.GUI.csproj" -c Release -p:PublishSingleFile=true -o gui-publish -p:DisableGitVersionTask=true -p:Version=${{ inputs.version }}
+      if: needs.prepare.outputs.release == 'true'
+      run: dotnet publish "Synthesis.Bethesda.GUI/Synthesis.Bethesda.GUI.csproj" -c Release -p:PublishSingleFile=true -o gui-publish ${{ env.VERSION_PROPS }}
     - name: Archive GUI
+      if: needs.prepare.outputs.release == 'true'
       run: Compress-Archive gui-publish/* Synthesis.zip
     - uses: actions/upload-artifact@v4
       with:
@@ -108,21 +147,23 @@ jobs:
           out/*.snupkg
         if-no-files-found: error
     - uses: actions/upload-artifact@v4
+      if: needs.prepare.outputs.release == 'true'
       with:
         name: gui
         path: Synthesis.zip
         if-no-files-found: error
 
   publish:
-    needs: [validate, test]
+    needs: [prepare, test]
     runs-on: ubuntu-latest
-    environment: nuget-release
+    # Only versioned releases go through the protected environment; nightlies run without one.
+    environment: ${{ needs.prepare.outputs.release == 'true' && 'nuget-release' || '' }}
     permissions:
       contents: write
       id-token: write
     env:
       VERSION: ${{ inputs.version }}
-      SHA: ${{ needs.validate.outputs.sha }}
+      SHA: ${{ needs.prepare.outputs.sha }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
     - uses: actions/download-artifact@v4
@@ -130,6 +171,7 @@ jobs:
         name: packages
         path: out
     - uses: actions/download-artifact@v4
+      if: needs.prepare.outputs.release == 'true'
       with:
         name: gui
         path: gui
@@ -145,6 +187,7 @@ jobs:
           dotnet nuget push "$pkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
         done
     - name: Create draft GitHub release
+      if: needs.prepare.outputs.release == 'true'
       run: |
         gh release create "$VERSION" gui/Synthesis.zip out/*.nupkg \
           --repo "$GITHUB_REPOSITORY" \
@@ -154,3 +197,21 @@ jobs:
           --generate-notes
         echo "Draft release created. Add notes and publish it at:"
         echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases"
+
+  update-nightly:
+    needs: [prepare, publish]
+    if: needs.prepare.outputs.release == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Reset nightly to HEAD
+      run: |
+        git checkout nightly
+        git reset --hard "$SHA"
+        git push

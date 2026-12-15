@@ -72,4 +72,13 @@
     <SplashScreen Include="Resources\Splashscreen.png" />
   </ItemGroup>
 
+  <!-- .NET 11 made these WPF assemblies mixed-mode, which cannot be loaded from inside a single-file bundle.
+       Ship them beside the exe instead. Remove once https://github.com/dotnet/wpf/issues/11842 is fixed. -->
+  <Target Name="KeepMixedModeWpfOutOfBundle" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'DirectWriteForwarder.dll' Or '%(Filename)%(Extension)' == 'System.Printing.dll'"
+                             ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
+
 </Project>
