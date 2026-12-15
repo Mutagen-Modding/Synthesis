@@ -139,6 +139,26 @@ jobs:
     - name: Archive GUI
       if: needs.prepare.outputs.release == 'true'
       run: Compress-Archive gui-publish/* Synthesis.zip
+    # Runs after archiving, since launching the app writes files beside the exe.
+    # The title must match exactly: a crashed app can linger with only its splash screen showing.
+    - name: Smoke test GUI
+      if: needs.prepare.outputs.release == 'true'
+      shell: pwsh
+      run: |
+        $p = Start-Process gui-publish/Synthesis.exe -PassThru
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline) {
+          Start-Sleep 2
+          $p.Refresh()
+          if ($p.HasExited) { throw "Synthesis exited on startup with code $($p.ExitCode)" }
+          if ($p.MainWindowTitle -eq 'Synthesis') {
+            Write-Host "Main window opened"
+            Stop-Process -Id $p.Id -Force
+            exit 0
+          }
+        }
+        Stop-Process -Id $p.Id -Force
+        throw "Synthesis main window did not appear within 90 seconds"
     - uses: actions/upload-artifact@v4
       with:
         name: packages
